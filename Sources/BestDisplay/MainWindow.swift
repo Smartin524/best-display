@@ -97,7 +97,7 @@ struct DisplayDetail: View {
                     }
                     if let c = info.current {
                         GlassChip(text: c.label)
-                        if c.refresh > 0 { GlassChip(text: "\(Int(c.refresh.rounded())) Hz") }
+                        if c.refresh > 0 { GlassChip(text: "\(DisplayPolicy.rateLabel(c.refresh))") }
                     }
                 }
             }
@@ -159,15 +159,15 @@ struct DisplayDetail: View {
         let label = HStack(spacing: 5) {
             Text(m.label).monospacedDigit()
             if m.isHiDPI { Image(systemName: "sparkle").font(.caption2) }
-            if showAll { Text("\(Int(m.refresh.rounded()))Hz").font(.caption2).opacity(0.7) }
+            if showAll { Text("\(DisplayPolicy.rateLabel(m.refresh))").font(.caption2).opacity(0.7) }
         }
         .frame(maxWidth: .infinity)
         if selected {
             Button { manager.setMode(m, on: info) } label: { label }.buttonStyle(.glassProminent)
-                .disabled(manager.changingHiDPI.contains(info.uuid))
+                .disabled(!manager.changingHiDPI.isEmpty)
         } else {
             Button { manager.setMode(m, on: info) } label: { label }.buttonStyle(.glass)
-                .disabled(manager.changingHiDPI.contains(info.uuid))
+                .disabled(!manager.changingHiDPI.isEmpty)
         }
     }
 

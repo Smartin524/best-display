@@ -13,5 +13,6 @@ let package = Package(
             dependencies: ["CVirtualDisplay"],
             linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("AppKit")]
         ),
+        .testTarget(name: "BestDisplayTests", dependencies: ["BestDisplay"]),
     ]
 )

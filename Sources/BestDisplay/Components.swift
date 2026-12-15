@@ -214,14 +214,14 @@ struct RefreshRatePicker: View {
         if info.refreshRates.count > 1 {
             ControlRow(title: "刷新率", symbol: "speedometer") {
                 Picker("", selection: Binding(
-                    get: { info.current?.refresh.rounded() ?? 60 },
+                    get: { info.current?.refresh ?? 60 },
                     set: { manager.setRefresh($0, on: info) })) {
-                    ForEach(info.refreshRates, id: \.self) { Text("\(Int($0)) Hz").tag($0) }
+                    ForEach(info.refreshRates, id: \.self) { Text(DisplayPolicy.rateLabel($0)).tag($0) }
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .fixedSize()
-                .disabled(manager.changingHiDPI.contains(info.uuid))
+                .disabled(!manager.changingHiDPI.isEmpty)
             }
         }
     }
@@ -242,7 +242,7 @@ struct RemoteModePicker: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .fixedSize()
-                .disabled(manager.changingHiDPI.contains(info.uuid))
+                .disabled(!manager.changingHiDPI.isEmpty)
             }
             .help("让显示比例与远控设备的屏幕一致。")
         }

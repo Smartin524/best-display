@@ -8,8 +8,11 @@ struct DisplayMode: Identifiable {
     var height: Int { cg.height }
     var pixelWidth: Int { cg.pixelWidth }
     var pixelHeight: Int { cg.pixelHeight }
-    var refresh: Double { cg.refreshRate }
+    var refresh: Double { DisplayPolicy.rate(cg.refreshRate) }
     var isHiDPI: Bool { cg.pixelWidth > cg.width }
+    func matches(_ other: DisplayMode) -> Bool {
+        width == other.width && height == other.height && refresh == other.refresh && isHiDPI == other.isHiDPI
+    }
     var label: String { "\(width) × \(height)" }
 }
 
@@ -83,7 +86,7 @@ struct DisplayInfo: Identifiable {
         var s = c.label
         if usesVirtualHiDPI { s += " · 镜像 HiDPI" }
         else if c.isHiDPI { s += isBuiltin ? " · HiDPI" : " · 原生 HiDPI" }
-        if c.refresh > 0 { s += " · \(Int(c.refresh.rounded())) Hz" }
+        if c.refresh > 0 { s += " · \(DisplayPolicy.rateLabel(c.refresh))" }
         return s
     }
 }
@@ -112,6 +115,7 @@ struct HiDPIProfile: Codable, Equatable {
 enum HiDPIPresets {
     /// "Looks like" sizes offered for a panel of the given native size.
     static func sizes(nativeWidth w: Int, nativeHeight h: Int, aspect: Double? = nil) -> [(Int, Int)] {
+        guard w > 0, h > 0 else { return [] }
         let base = baseSizes(nativeWidth: w, nativeHeight: h)
         guard let a = aspect, abs(a - Double(w) / Double(h)) > 0.01 else { return base }
         // Remote mode: keep the heights, reshape the width to the controller's screen.

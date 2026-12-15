@@ -26,7 +26,7 @@ enum SelfTest {
         let m = DisplayManager.shared
         after(0.5) {
             dump("before")
-            guard let d = m.displays.first, let orig = d.current?.refresh.rounded() else { exit(1) }
+            guard let d = m.displays.first, let orig = d.current?.refresh else { exit(1) }
             let other = d.refreshRates.first { $0 != orig && $0 >= 100 } ?? orig
             m.setRefresh(other, on: d)
             after(3) {
@@ -50,7 +50,7 @@ enum SelfTest {
             // Works on any machine: switch the first display to another usable mode at the same rate, then back.
             guard let d = m.displays.first, let orig = CGDisplayCopyDisplayMode(d.id).map({ DisplayMode(cg: $0) }),
                   let other = DisplayManager.modes(of: d.id).first(where: {
-                      $0.cg.isUsableForDesktopGUI() && $0.isHiDPI == orig.isHiDPI && $0.refresh.rounded() == orig.refresh.rounded()
+                      $0.cg.isUsableForDesktopGUI() && $0.isHiDPI == orig.isHiDPI && $0.refresh == orig.refresh
                       && ($0.width, $0.height) != (orig.width, orig.height) }) else { print("no alternative mode"); exit(1) }
             print("start:", d.subtitle)
             raw(d.id, other)
