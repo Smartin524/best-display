@@ -48,7 +48,15 @@ final class DisplayPolicyTests: XCTestCase {
     func testPresets() {
         XCTAssertTrue(HiDPIPresets.sizes(nativeWidth: 0, nativeHeight: 0).isEmpty)
         let sizes = HiDPIPresets.sizes(nativeWidth: 2560, nativeHeight: 1440)
-        XCTAssertTrue(sizes.contains { $0 == (1920, 1080) })
+        let widths = sizes.map { $0.0 }
+        XCTAssertEqual(widths, [1280, 1360, 1464, 1520, 1600, 1704, 1760, 1840, 1920,
+                                2000, 2048, 2160, 2240, 2320, 2400, 2480, 2560])
+        XCTAssertTrue(sizes.allSatisfy { abs(Double($0.1) - Double($0.0) * 9 / 16) <= 1 })
+        XCTAssertTrue(HiDPIPresets.defaultSize(nativeWidth: 2560, nativeHeight: 1440) == (1920, 1080))
+        let fourK = HiDPIPresets.sizes(nativeWidth: 3840, nativeHeight: 2160)
+        XCTAssertEqual(fourK.last?.0, 3072)
+        let remote = HiDPIPresets.sizes(nativeWidth: 2560, nativeHeight: 1440, aspect: 1.6)
+        XCTAssertEqual(remote.map { $0.1 }, sizes.map { $0.1 })
         XCTAssertEqual(sizes.count, Set(sizes.map { $0.0 }).count)
     }
 

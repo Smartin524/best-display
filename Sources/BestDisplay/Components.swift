@@ -202,6 +202,23 @@ struct HiDPIModePicker: View {
                 }
             }
             .help("原生 HiDPI 使用实体屏的系统档位。镜像 HiDPI 提供更多档位，并增加一块虚拟屏。")
+            if info.hiDPIMode == .native {
+                let count = HiDPIPresets.sizes(nativeWidth: info.nativeWidth, nativeHeight: info.nativeHeight).count
+                if count > info.sliderModes.count {
+                    HStack {
+                        Text("原生可用 \(info.sliderModes.count) 档")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("切换到镜像（\(count) 档预设）") {
+                            manager.setHiDPIMode(.mirrored, for: info)
+                        }
+                        .buttonStyle(.link)
+                        .disabled(!manager.changingHiDPI.isEmpty)
+                        .help("创建虚拟显示器并镜像到此屏幕，实际档位以系统返回为准。")
+                    }
+                    .font(.caption)
+                }
+            }
         }
     }
 }

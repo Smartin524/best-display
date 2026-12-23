@@ -128,14 +128,19 @@ enum HiDPIPresets {
     }
 
     private static func baseSizes(nativeWidth w: Int, nativeHeight h: Int) -> [(Int, Int)] {
-        let scales = [2.0, 1.75, 1.6, 1.5, 4.0 / 3.0, 1.25]
-        var out: [(Int, Int)] = []
-        for s in scales {
-            let uw = Int((Double(w) / s / 8).rounded()) * 8
-            let uh = Int((Double(uw) * Double(h) / Double(w) / 2).rounded()) * 2
-            if !out.contains(where: { $0.0 == uw }) { out.append((uw, uh)) }
+        // Keep previously saved sizes and fill the gaps in 1/32-panel steps.
+        // On large panels avoid raising the old maximum render size beyond 5K.
+        let legacy = [2.0, 1.75, 1.6, 1.5, 4.0 / 3.0, 1.25].map { 1 / $0 }
+        let limit = max(0.8, 2560.0 / Double(max(w, h)))
+        let extra = (16...32).map { Double($0) / 32 }.filter { fraction in
+            fraction <= limit && !legacy.contains { abs($0 - fraction) < 1.0 / 64 }
         }
-        return out.sorted { $0.0 < $1.0 }
+        let widths = Set((legacy + extra).map { Int((Double(w) * $0 / 8).rounded()) * 8 })
+        return widths.sorted().compactMap { width in
+            let height = Int((Double(width) * Double(h) / Double(w) / 2).rounded()) * 2
+            guard width > 0, height > 0 else { return nil }
+            return (width, height)
+        }
     }
 
     static func defaultSize(nativeWidth w: Int, nativeHeight h: Int, aspect: Double? = nil) -> (Int, Int) {
