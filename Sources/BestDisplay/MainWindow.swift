@@ -15,10 +15,7 @@ struct MainWindow: View {
                                 .font(.title3)
                                 .foregroundStyle(d.hiDPIActive ? Color.accentColor : Color.secondary)
                                 .frame(width: 22)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(d.name)
-                                Text(d.subtitle).font(.caption).foregroundStyle(.secondary)
-                            }
+                            DisplaySummary(info: d)
                         }
                         .tag(d.uuid)
                     }
@@ -59,18 +56,13 @@ struct DisplayDetail: View {
             GlassEffectContainer(spacing: 10) {
                 VStack(spacing: 10) {
                     hero
-                    if let message = manager.message {
-                        Label(message, systemImage: "exclamationmark.triangle.fill")
-                            .font(.callout)
-                            .foregroundStyle(.orange)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                    DisplayNotice().font(.callout)
                     hiDPICard
                     refreshCard
                     GlassCard(title: "亮度", symbol: "sun.max") {
                         HStack(spacing: 8) {
                             BrightnessSlider(info: info)
-                            Button("重置") { manager.resetBrightness(for: info) }
+                            Button("重置") { manager.setBrightness(1, for: info) }
                                 .buttonStyle(.glass)
                                 .fixedSize()
                         }
@@ -93,7 +85,7 @@ struct DisplayDetail: View {
                 Text(info.name).font(.title2.weight(.semibold))
                 HStack(spacing: 6) {
                     if info.hiDPIActive {
-                        GlassChip(text: info.usesVirtualHiDPI ? "镜像 HiDPI" : "原生 HiDPI", tint: .accentColor)
+                        GlassChip(text: info.hiDPIMode.rawValue, tint: .accentColor)
                     }
                     if let c = info.current {
                         GlassChip(text: c.label)
@@ -111,17 +103,8 @@ struct DisplayDetail: View {
 
     private var hiDPICard: some View {
         GlassCard(title: "HiDPI 清晰缩放", symbol: "sparkles") {
-            if info.isBuiltin && !info.usesVirtualHiDPI {
-                ResolutionSlider(info: info)
-            } else {
-                HiDPIModePicker(info: info)
-                Text("原生 HiDPI 使用 macOS 提供的档位。镜像 HiDPI 提供更多档位。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if info.hiDPIActive {
-                ResolutionSlider(info: info)
-                Divider()
-            }
+            ScalingControls(info: info, detailed: true)
+            if info.hiDPIActive { Divider() }
             LabeledContent("渲染尺寸") {
                 if let c = info.current { Text("\(c.pixelWidth) × \(c.pixelHeight)").monospacedDigit() }
             }
@@ -131,15 +114,7 @@ struct DisplayDetail: View {
 
     private var refreshCard: some View {
         GlassCard(title: "刷新率与远控", symbol: "speedometer") {
-            RefreshRatePicker(info: info)
-            Text("开不开 HiDPI 都可使用。可选刷新率取决于当前分辨率。")
-                .font(.caption).foregroundStyle(.secondary)
-            if info.usesVirtualHiDPI {
-                Divider()
-                RemoteModePicker(info: info)
-                Text("显示比例与远控设备匹配后，实体显示器可能出现黑边。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            RateControls(info: info, detailed: true)
         }
     }
 
@@ -162,13 +137,9 @@ struct DisplayDetail: View {
             if showAll { Text("\(DisplayPolicy.rateLabel(m.refresh))").font(.caption2).opacity(0.7) }
         }
         .frame(maxWidth: .infinity)
-        if selected {
-            Button { manager.setMode(m, on: info) } label: { label }.buttonStyle(.glassProminent)
-                .disabled(!manager.changingHiDPI.isEmpty)
-        } else {
-            Button { manager.setMode(m, on: info) } label: { label }.buttonStyle(.glass)
-                .disabled(!manager.changingHiDPI.isEmpty)
-        }
+        let button = Button { manager.setMode(m, on: info) } label: { label }
+            .disabled(manager.change != nil)
+        if selected { button.buttonStyle(.glassProminent) } else { button.buttonStyle(.glass) }
     }
 
     private var infoCard: some View {

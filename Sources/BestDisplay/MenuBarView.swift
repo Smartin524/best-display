@@ -12,32 +12,18 @@ struct MenuBarView: View {
                 DisplaySection(info: info)
             }
 
-            if let msg = manager.message {
-                Label(msg, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            DisplayNotice().font(.caption)
 
             GlassEffectContainer(spacing: 6) {
                 HStack(spacing: 6) {
-                    Button { manager.reload() } label: {
-                        Label("刷新", systemImage: "arrow.clockwise")
-                    }
-                    .help("刷新")
-                    Button {
+                    Button("刷新", systemImage: "arrow.clockwise", action: manager.reload).help("刷新")
+                    Button("设置", systemImage: "gearshape") {
                         NSApp.activate(ignoringOtherApps: true)
                         openWindow(id: "main")
-                    } label: {
-                        Label("设置", systemImage: "gearshape")
-                    }
-                    .help("设置")
+                    }.help("设置")
                     Spacer()
-                    Button { NSApp.terminate(nil) } label: {
-                        Label("退出", systemImage: "power")
-                    }
-                    .keyboardShortcut("q")
-                    .help("退出")
+                    Button("退出", systemImage: "power") { NSApp.terminate(nil) }
+                        .keyboardShortcut("q").help("退出")
                 }
                 .buttonStyle(.glass)
                 .labelStyle(.iconOnly)
@@ -56,28 +42,14 @@ struct DisplaySection: View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 DisplayIcon(info: info, size: 32)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(info.name)
-                        .font(.callout.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(info.name)
-                    Text(info.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.9)
-                        .help(info.subtitle)
-                }
+                DisplaySummary(info: info).font(.callout.weight(.semibold))
                 Spacer(minLength: 2)
                 MainDisplayControl(info: info)
                     .controlSize(.small)
                     .fixedSize()
             }
-            HiDPIModePicker(info: info)
-            if info.isBuiltin || info.hiDPIActive { ResolutionSlider(info: info) }
-            RefreshRatePicker(info: info)
-            RemoteModePicker(info: info)
+            ScalingControls(info: info)
+            RateControls(info: info)
             BrightnessSlider(info: info)
         }
     }

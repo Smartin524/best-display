@@ -41,16 +41,13 @@ enum SelfTest {
     static func startExternal() {
         let m = DisplayManager.shared
         func raw(_ id: CGDirectDisplayID, _ mode: DisplayMode) {
-            var cfg: CGDisplayConfigRef?
-            CGBeginDisplayConfiguration(&cfg)
-            CGConfigureDisplayWithDisplayMode(cfg, id, mode.cg, nil)
-            CGCompleteDisplayConfiguration(cfg, .forSession)
+            _ = DisplaySystem.commit { CGConfigureDisplayWithDisplayMode($0, id, mode.cg, nil) }
         }
         after(0.5) {
             // Works on any machine: switch the first display to another usable mode at the same rate, then back.
-            guard let d = m.displays.first, let orig = CGDisplayCopyDisplayMode(d.id).map({ DisplayMode(cg: $0) }),
-                  let other = DisplayManager.modes(of: d.id).first(where: {
-                      $0.cg.isUsableForDesktopGUI() && $0.isHiDPI == orig.isHiDPI && $0.refresh == orig.refresh
+            guard let d = m.displays.first, let orig = DisplaySystem.current(d.id),
+                  let other = DisplaySystem.modes(of: d.id).first(where: {
+                      $0.usable && $0.isHiDPI == orig.isHiDPI && $0.refresh == orig.refresh
                       && ($0.width, $0.height) != (orig.width, orig.height) }) else { print("no alternative mode"); exit(1) }
             print("start:", d.subtitle)
             raw(d.id, other)

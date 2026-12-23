@@ -1,7 +1,11 @@
 import CoreGraphics
 import Foundation
 
-struct DisplayMode: Identifiable {
+struct DisplayMode: Identifiable, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.matches(rhs) && lhs.pixelWidth == rhs.pixelWidth && lhs.pixelHeight == rhs.pixelHeight
+    }
+
     let cg: CGDisplayMode
     var id: Int32 { cg.ioDisplayModeID }
     var width: Int { cg.width }
@@ -10,53 +14,44 @@ struct DisplayMode: Identifiable {
     var pixelHeight: Int { cg.pixelHeight }
     var refresh: Double { DisplayPolicy.rate(cg.refreshRate) }
     var isHiDPI: Bool { cg.pixelWidth > cg.width }
+    func isPanelMode(_ size: (Int, Int)?) -> Bool {
+        usable && !isHiDPI && pixelWidth == size?.0 && pixelHeight == size?.1
+    }
     func matches(_ other: DisplayMode) -> Bool {
         width == other.width && height == other.height && refresh == other.refresh && isHiDPI == other.isHiDPI
+    }
+    var usable: Bool { cg.isUsableForDesktopGUI() }
+    func isSharp(aspect: Double) -> Bool {
+        isHiDPI && abs(Double(width) / Double(height) - aspect) < 0.02
+    }
+    func matches(_ profile: HiDPIProfile) -> Bool {
+        DisplayPolicy.matches(width: width, height: height, hiDPI: isHiDPI, hz: refresh, profile: profile)
     }
     var label: String { "\(width) × \(height)" }
 }
 
 /// Screen shape of the Mac you control this display from ("remote mode").
-enum AspectPreset: String, CaseIterable, Identifiable, Codable {
+enum AspectPreset: String, CaseIterable, Codable {
     case panel, r16x9, r16x10, air13, air15, r3x2
-    var id: String { rawValue }
-    var ratio: Double? {
+    private var option: (label: String, ratio: Double?) {
         switch self {
-        case .panel: return nil
-        case .r16x9: return 16.0 / 9.0
-        case .air13: return 2560.0 / 1664.0
-        case .air15: return 2880.0 / 1864.0
-        case .r16x10: return 1.6
-        case .r3x2: return 1.5
+        case .panel: ("关闭（跟随面板）", nil)
+        case .r16x9: ("16:9", 16.0 / 9)
+        case .air13: ("MacBook Air 13″", 2560.0 / 1664)
+        case .air15: ("MacBook Air 15″", 2880.0 / 1864)
+        case .r16x10: ("16:10", 1.6)
+        case .r3x2: ("3:2", 1.5)
         }
     }
-    var label: String {
-        switch self {
-        case .panel: return "关闭（跟随面板）"
-        case .r16x9: return "16:9"
-        case .air13: return "MacBook Air 13″"
-        case .air15: return "MacBook Air 15″"
-        case .r16x10: return "16:10"
-        case .r3x2: return "3:2"
-        }
-    }
+    var label: String { option.label }
+    var ratio: Double? { option.ratio }
 }
 
-enum HiDPIMode: String, CaseIterable, Identifiable {
-    case off, native, mirrored
-
-    var id: Self { self }
-
-    var label: String {
-        switch self {
-        case .off: "关闭 HiDPI"
-        case .native: "原生 HiDPI"
-        case .mirrored: "镜像 HiDPI"
-        }
-    }
+enum HiDPIMode: String, CaseIterable {
+    case off = "关闭 HiDPI", native = "原生 HiDPI", mirrored = "镜像 HiDPI"
 }
 
-struct DisplayInfo: Identifiable {
+struct DisplayInfo: Identifiable, Equatable {
     let id: CGDirectDisplayID
     var uuid: String
     var name: String
@@ -103,6 +98,15 @@ struct HiDPIProfile: Codable, Equatable {
     var prefersMirror: Bool? = nil
     var nativeSize: Size? = nil
     var mirrorSize: Size? = nil
+
+    /// Native, mirrored and remote sizes are independent. Only remember a verified switch.
+    static func updated(_ previous: Self?, uuid: String, name: String, size: Size, rate: Double,
+                        aspect: AspectPreset, mirrored: Bool) -> Self {
+        Self(displayUUID: uuid, displayName: name, enabled: true, uiWidth: size.width, uiHeight: size.height,
+             refresh: rate, aspect: aspect, prefersMirror: mirrored ? true : nil,
+             nativeSize: mirrored ? previous?.nativeSize : size,
+             mirrorSize: mirrored && aspect == .panel ? size : previous?.mirrorSize)
+    }
 
     struct Size: Codable, Equatable {
         var width: Int

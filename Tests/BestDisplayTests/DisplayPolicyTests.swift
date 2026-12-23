@@ -80,3 +80,48 @@ final class DisplayPolicyTests: XCTestCase {
         XCTAssertEqual(positions[2], CGPoint(x: -150, y: -20))
     }
 }
+
+final class DisplayPersistenceTests: XCTestCase {
+    func testVerifiedSizesRemainIndependent() throws {
+        let native = HiDPIProfile.Size(width: 1280, height: 720)
+        let mirror = HiDPIProfile.Size(width: 1704, height: 958)
+        func update(_ prior: HiDPIProfile?, _ size: HiDPIProfile.Size, mirrored: Bool,
+                    aspect: AspectPreset = .panel) -> HiDPIProfile {
+            .updated(prior, uuid: "a", name: "Panel", size: size, rate: 119.88,
+                     aspect: aspect, mirrored: mirrored)
+        }
+        let first = update(nil, native, mirrored: false)
+        let second = update(first, mirror, mirrored: true)
+        XCTAssertEqual(second.prefersMirror, true)
+        let remote = update(second, .init(width: 1536, height: 958), mirrored: true, aspect: .r16x10)
+        XCTAssertEqual(remote.uiWidth, 1536)
+        XCTAssertEqual(remote.nativeSize, native)
+        XCTAssertEqual(remote.mirrorSize, mirror)
+        let restored = update(remote, native, mirrored: false)
+        XCTAssertNil(restored.prefersMirror)
+        XCTAssertEqual(restored.mirrorSize, mirror)
+        XCTAssertEqual(restored.refresh, 119.88)
+        let data = try JSONEncoder().encode(restored)
+        XCTAssertEqual(try JSONDecoder().decode(HiDPIProfile.self, from: data), restored)
+    }
+
+    func testLayoutRoundTripAndPartialReconnect() throws {
+        let suite = "BestDisplayTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = LayoutHistory(defaults: defaults)
+        let panel = CGRect(x: 0, y: 0, width: 1704, height: 958)
+        let laptop = CGRect(x: 234, y: 958, width: 1470, height: 956)
+        history.online = ["panel", "laptop"]
+        history.record(["panel": panel, "laptop": laptop])
+        history.record(["panel": panel])
+        let next = LayoutHistory(defaults: defaults)
+        next.online = ["laptop", "other"]
+        XCTAssertNil(next.frames)
+        next.online = ["laptop", "panel"]
+        XCTAssertEqual(next.frames, ["panel": panel, "laptop": laptop])
+        let data = try XCTUnwrap(defaults.data(forKey: "BestDisplay.layouts"))
+        let saved = try JSONDecoder().decode([String: [String: SavedRect]].self, from: data)
+        XCTAssertEqual(saved["laptop|panel"]?["laptop"]?.rect, laptop)
+    }
+}
