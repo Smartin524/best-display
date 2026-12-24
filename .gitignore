@@ -3,3 +3,5 @@
 BestDisplay.app/
 .DS_Store
 *.xcodeproj/xcuserdata/
+
+/local/
