@@ -46,7 +46,7 @@ final class VirtualDisplayTests: XCTestCase {
         XCTAssertEqual(DisplaySystem.desktopDisplay(for: target), id)
         let catalog = DisplayCatalog()
         let info = catalog.info(id: target, uuid: DisplaySystem.uuid(of: target), virtualID: id, aspect: .panel)
-        XCTAssertEqual(info.hiDPIMode, .mirrored)
+        XCTAssertTrue(info.usesVirtualHiDPI)
         XCTAssertTrue(info.current?.matches(next) == true)
         XCTAssertEqual(info.refreshRates, [60, 120])
         XCTAssertTrue(info.sliderModes.allSatisfy { $0.refresh == 120 })
@@ -73,14 +73,15 @@ final class VirtualDisplayTests: XCTestCase {
         let manager = DisplayManager(defaults: defaults, online: { connected ? [id] : [] })
         defer { manager.shutdown() }
         let display = try XCTUnwrap(manager.displays.first)
-        manager.setHiDPIMode(.mirrored, for: display)
+        manager.setAspect(.r16x10, for: display)
         for _ in 0..<60 where manager.change != nil { try await waitForWindowServer() }
         let active = try XCTUnwrap(manager.displays.first)
-        XCTAssertEqual(active.hiDPIMode, .mirrored, manager.message ?? "")
-        XCTAssertEqual(active.current?.width, 1920)
+        XCTAssertTrue(active.remoteMode, manager.message ?? "")
+        let shape = try XCTUnwrap(active.current)
+        XCTAssertEqual(Double(shape.width) / Double(shape.height), 1.6, accuracy: 0.02)
         let saved = try XCTUnwrap(manager.profiles[display.uuid])
         XCTAssertEqual(saved.prefersMirror, true)
-        manager.setHiDPIMode(.off, for: active)
+        manager.setHiDPI(false, for: active)
         connected = false
         manager.reload()
         for _ in 0..<10 { try await waitForWindowServer() }

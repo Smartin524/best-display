@@ -23,8 +23,14 @@ enum DisplayPolicy {
             rate(requestedRate) == rate(actualRate)
     }
 
+    /// The same size turned to the direction of another one.
+    static func oriented(_ size: (Int, Int), like other: (Int, Int)) -> (Int, Int) {
+        (size.0 > size.1) != (other.0 > other.1) && size.0 != size.1 && other.0 != other.1 ? (size.1, size.0) : size
+    }
+
     static func matches(width: Int, height: Int, hiDPI: Bool, hz: Double, profile: HiDPIProfile) -> Bool {
-        hiDPI && width == profile.uiWidth && height == profile.uiHeight &&
+        // A turned screen swaps width and height; the saved size still means the same scale.
+        hiDPI && (width, height) == oriented((profile.uiWidth, profile.uiHeight), like: (width, height)) &&
             (profile.refresh.map { rate($0) == rate(hz) } ?? true)
     }
 }

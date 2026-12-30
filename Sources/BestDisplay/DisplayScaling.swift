@@ -14,7 +14,7 @@ extension DisplayManager {
         }
         let layout = desktopLayout()
         if display.usesVirtualHiDPI && !mode.isHiDPI {
-            message = "请先关闭镜像 HiDPI，再选择普通分辨率。"
+            message = "请先关闭 HiDPI，再选择普通分辨率。"
             return
         }
         if display.usesVirtualHiDPI, mode.refresh != display.current?.refresh {
@@ -42,7 +42,7 @@ extension DisplayManager {
         let source = display.controlID
         guard let old = display.current,
               DisplaySystem.mirror(panel, to: kCGNullDirectDisplay) else {
-            message = "无法切换镜像刷新率。"
+            message = "无法切换刷新率。"
             return
         }
         let original = DisplaySystem.current(panel)
@@ -62,10 +62,10 @@ extension DisplayManager {
             }
             if let original, canChange(panel, uuid: display.uuid) { _ = DisplaySystem.apply(original, to: panel) }
             if attach(old) {
-                message = "该刷新率不可用，已恢复原镜像。"
+                message = "该刷新率不可用，已恢复原设置。"
             } else {
                 teardown(uuid: display.uuid, physical: panel)
-                message = "无法恢复镜像，请检查系统显示器设置。"
+                message = "无法恢复显示设置，请检查系统显示器设置。"
             }
         }
         restoreDesktopLayout(layout, excludingModesOf: [panel])
@@ -94,10 +94,11 @@ extension DisplayManager {
     }
 
     private func closestMode(_ modes: [DisplayMode], size: (Int, Int), refresh: Double) -> DisplayMode? {
-        modes.min {
-            (abs($0.width - size.0) + abs($0.height - size.1), abs($0.refresh - refresh)) <
-            (abs($1.width - size.0) + abs($1.height - size.1), abs($1.refresh - refresh))
+        // Compare scale factors rather than points, so 145% lands on 133% and not on 160%.
+        func distance(_ mode: DisplayMode) -> (Double, Double) {
+            (abs(log(Double(mode.width) / Double(max(size.0, 1)))), abs(mode.refresh - refresh))
         }
+        return modes.min { distance($0) < distance($1) }
     }
 
     private func nativeHiDPIModes(for display: DisplayInfo) -> [DisplayMode] {
@@ -107,56 +108,89 @@ extension DisplayManager {
         }
     }
 
-    private func enableNativeHiDPI(_ info: DisplayInfo, size: (Int, Int), refresh: Double, requireExactSize: Bool) -> Bool {
-        guard !info.isBuiltin else { return false }
-        let ownsMirror = virtuals[info.uuid] != nil
-        guard ownsMirror || CGDisplayIsInMirrorSet(info.id) == 0 else { return false }
+    /// The sharp mode closest to a wanted size, keeping the refresh rate if possible. Nil when macOS
+    /// offers nothing at 200% or below, which is when a virtual display has to stand in.
+    func nativeMode(in modes: [DisplayMode], nativeWidth: Int, size: (Int, Int), refresh: Double) -> DisplayMode? {
+        let roomy = { (mode: DisplayMode) in mode.width * 2 >= nativeWidth }
+        guard modes.contains(where: roomy) else { return nil }
+        let sameRate = modes.filter { $0.refresh == DisplayPolicy.rate(refresh) }
+        return closestMode(sameRate.contains(where: roomy) ? sameRate : modes, size: size, refresh: refresh)
+    }
+
+    func nativeMode(for info: DisplayInfo, size: (Int, Int), refresh: Double) -> DisplayMode? {
+        nativeMode(in: nativeHiDPIModes(for: info), nativeWidth: info.nativeWidth, size: size, refresh: refresh)
+    }
+
+    private func enableNativeHiDPI(_ info: DisplayInfo, mode: DisplayMode) -> Bool {
+        guard !info.isBuiltin, CGDisplayIsInMirrorSet(info.id) == 0 else { return false }
         let layout = desktopLayout()
-        if ownsMirror {
-            guard !nativeHiDPIModes(for: info).isEmpty else { return false }
-            guard teardown(uuid: info.uuid, physical: info.id) else { return false }
-        }
-        // Read fresh mode IDs after unmirroring.
-        let modes = nativeHiDPIModes(for: info).filter { !requireExactSize || ($0.width, $0.height) == size }
-        guard let mode = closestMode(modes, size: size, refresh: refresh),
-              DisplaySystem.apply(mode, to: info.id) else { return false }
+        guard DisplaySystem.apply(mode, to: info.id) else { return false }
         saveHiDPI(mode, for: info, aspect: .panel, mirrored: false)
         restoreDesktopLayout(layout, excludingModesOf: [info.id])
         refreshAfterChange()
         return true
     }
 
-    func setHiDPIMode(_ mode: HiDPIMode, for info: DisplayInfo) {
-        guard mode != info.hiDPIMode, change == nil else { return }
+    /// The size to use when HiDPI is switched on or remote mode is left.
+    private func panelSize(_ info: DisplayInfo) -> (Int, Int) {
+        let saved = profiles[info.uuid]
+        return (saved?.nativeSize ?? saved?.mirrorSize).map { DisplayPolicy.oriented($0.dimensions, like: (info.nativeWidth, info.nativeHeight)) }
+            ?? HiDPIPresets.defaultSize(nativeWidth: info.nativeWidth, nativeHeight: info.nativeHeight)
+    }
+
+    func setHiDPI(_ on: Bool, for info: DisplayInfo) {
+        guard on != info.hiDPIActive, change == nil else { return }
         guard canChange(info.id, uuid: info.uuid) else {
             message = "请先在系统设置中解除已有镜像。"
             return
         }
-        let saved = profiles[info.uuid]
-        switch mode {
-        case .off:
-            disableHiDPI(info)
-        case .mirrored:
-            let size = saved?.mirrorSize?.dimensions
-                ?? HiDPIPresets.defaultSize(nativeWidth: info.nativeWidth, nativeHeight: info.nativeHeight)
-            enableHiDPI(info, ui: size, aspect: .panel, preferMirror: true)
-        case .native:
-            let size = saved?.nativeSize?.dimensions ?? (info.nativeWidth, info.nativeHeight)
-            let layout = desktopLayout()
-            if !enableNativeHiDPI(info, size: size, refresh: info.current?.refresh ?? 60, requireExactSize: false) {
-                if info.usesVirtualHiDPI, virtuals[info.uuid] == nil {
-                    restoreDesktopLayout(layout, excludingModesOf: [info.id])
-                    enableHiDPI(info, ui: info.current.map { ($0.width, $0.height) }, aspect: info.aspect, preferMirror: true)
+        if on { enableHiDPI(info, ui: panelSize(info), aspect: .panel) } else { disableHiDPI(info) }
+    }
+
+    /// The virtual display disappears a moment after the mirror is released, and macOS then restores
+    /// the mode it last saved for the remaining screens. Switch only once that has happened.
+    private func replaceMirrorWithNative(_ info: DisplayInfo, size: (Int, Int), refresh: Double) {
+        guard let source = virtuals[info.uuid]?.displayID else { return }
+        let layout = desktopLayout()
+        guard teardown(uuid: info.uuid, physical: info.id) else { return }
+        let operation = ScalingChange(info.uuid)
+        change = operation
+        Task { @MainActor [weak self, weak operation] in
+            var last: Int32?
+            var switches = 0
+            for _ in 0..<15 {
+                try? await Task.sleep(for: .milliseconds(400))
+                guard let self, let operation, self.change === operation else { return }
+                guard self.canChange(info.id, uuid: info.uuid) else { break }
+                let current = DisplaySystem.current(info.id)?.id
+                defer { last = current }
+                guard !DisplaySystem.isOnline(source), let current, current == last else { continue }
+                guard let mode = self.nativeMode(for: info, size: size, refresh: refresh) else { continue }
+                if current != mode.id {
+                    guard switches < 3 else { break }
+                    switches += 1
+                    _ = DisplaySystem.apply(mode, to: info.id)
+                    continue   // confirm on a later pass that macOS kept it
                 }
-                message = "macOS 没有提供可用的原生 HiDPI 档位。"
+                self.saveHiDPI(mode, for: info, aspect: .panel, mirrored: false)
+                self.changedModes.insert(info.uuid)
+                self.change = nil
+                self.restoreDesktopLayout(layout, excludingModesOf: [info.id])
+                self.refreshAfterChange()
+                return
             }
+            guard let self, let operation, self.change === operation else { return }
+            self.change = nil
+            self.enableHiDPI(info, ui: info.current.map { ($0.width, $0.height) }, aspect: info.aspect)
+            self.message = "未能关闭远控模式，已恢复。"
+            self.refreshAfterChange(immediate: false)
         }
     }
 
     private func scheduleNativeRetry(_ uuid: String) {
         let count = retryCounts[uuid, default: 0]
         guard count < 3 else {
-            message = "保存的原生显示模式暂不可用，已保留当前设置。"
+            message = "保存的显示模式暂不可用，已保留当前设置。"
             return
         }
         retryCounts[uuid] = count + 1
@@ -167,7 +201,7 @@ extension DisplayManager {
         }
     }
 
-    func enableHiDPI(_ info: DisplayInfo, ui: (Int, Int)? = nil, aspect: AspectPreset? = nil, preferMirror: Bool? = nil) {
+    func enableHiDPI(_ info: DisplayInfo, ui: (Int, Int)? = nil, aspect: AspectPreset? = nil) {
         guard change == nil, canChange(info.id, uuid: info.uuid),
               info.nativeWidth > 0, info.nativeHeight > 0 else { return }
         let layout = desktopLayout()
@@ -175,20 +209,23 @@ extension DisplayManager {
         let presets = HiDPIPresets.sizes(nativeWidth: info.nativeWidth, nativeHeight: info.nativeHeight, aspect: preset.ratio)
         let defaultSize = HiDPIPresets.defaultSize(nativeWidth: info.nativeWidth, nativeHeight: info.nativeHeight, aspect: preset.ratio)
         let saved = profiles[info.uuid]
-        let requested = ui ?? saved.map { ($0.uiWidth, $0.uiHeight) } ?? defaultSize
+        let requested = ui ?? saved.map { DisplayPolicy.oriented(($0.uiWidth, $0.uiHeight), like: (info.nativeWidth, info.nativeHeight)) } ?? defaultSize
         let refresh = saved?.refresh ?? info.current?.refresh ?? 60
-        let prefersMirror = preferMirror ?? saved?.prefersMirror
-        // During reconnection an incomplete mode list is transient. Avoid
-        // overwriting a working native mode with a different rate or mirror.
-        if ui == nil, aspect == nil, let saved, saved.enabled,
-           saved.nativeSize != nil, prefersMirror != true, preset == .panel {
-            guard info.allModes.contains(where: { $0.matches(saved) }) else {
+        if preset == .panel {
+            // During reconnection an incomplete mode list is transient. Avoid
+            // overwriting a working native mode with a different one.
+            if ui == nil, aspect == nil, let saved, saved.enabled, saved.nativeSize != nil, saved.prefersMirror != true,
+               !info.allModes.contains(where: { $0.matches(saved) }) {
                 scheduleNativeRetry(info.uuid)
                 return
             }
+            // This also moves setups saved by versions that used a virtual display for every size.
+            if let mode = nativeMode(for: info, size: requested, refresh: refresh) {
+                if enableNativeHiDPI(info, mode: mode) { return }
+                if ui == nil, saved?.enabled == true { scheduleNativeRetry(info.uuid) } else { message = "未能开启 HiDPI。" }
+                return
+            }
         }
-        if preset == .panel, prefersMirror != true,
-           enableNativeHiDPI(info, size: requested, refresh: refresh, requireExactSize: saved != nil && aspect == nil) { return }
 
         let target = presets.min {
             abs($0.0 - requested.0) + abs($0.1 - requested.1) < abs($1.0 - requested.0) + abs($1.1 - requested.1)
@@ -200,7 +237,7 @@ extension DisplayManager {
         let serial = VirtualFactory.stableSerial(for: info.uuid + (preset == .panel ? "" : preset.rawValue))
         if ui == nil, let saved, saved.enabled, saved.prefersMirror == true,
            let savedRate = saved.refresh, DisplayPolicy.rate(savedRate) != wantRate {
-            message = "保存的镜像刷新率暂不可用，已保留当前设置。"
+            message = "保存的刷新率暂不可用，已保留当前设置。"
             return
         }
         guard let v = VirtualFactory.make(name: "Best Display – \(info.name)", uiSizes: presets, refreshRates: rates, serial: serial) else {
@@ -273,12 +310,12 @@ extension DisplayManager {
         }
         let previous = change?.previous
         guard teardown(uuid: uuid, physical: physical) else { return }
-        message = "镜像切换失败，已保留上次保存的配置。"
+        message = "切换失败，已保留上次保存的配置。"
         guard canChange(physical, uuid: uuid) else { return }
         if let previous {
             let id = previous.displayID
             guard DisplaySystem.mirror(physical, to: id) else {
-                message = "无法恢复原镜像，请检查系统显示器设置。"
+                message = "无法恢复显示设置，请检查系统显示器设置。"
                 return
             }
             retiringVirtualIDs.remove(id)
@@ -287,18 +324,25 @@ extension DisplayManager {
         restoreDesktopLayout(layout, excludingModesOf: [])
     }
 
-    /// Remote mode: reshape the virtual display to the controlling Mac's screen ratio.
+    /// Remote mode: a virtual display in the controlling Mac's screen ratio, shown on this panel.
     func setAspect(_ preset: AspectPreset, for info: DisplayInfo) {
-        guard info.usesVirtualHiDPI else { return }
+        guard change == nil, !info.isBuiltin, preset != info.aspect else { return }
+        guard canChange(info.id, uuid: info.uuid) else {
+            message = "请先在系统设置中解除已有镜像。"
+            return
+        }
         if preset == .panel {
-            let size = profiles[info.uuid]?.mirrorSize?.dimensions
-            enableHiDPI(info, ui: size, aspect: .panel, preferMirror: true)
+            let size = panelSize(info), refresh = info.current?.refresh ?? 60
+            if virtuals[info.uuid] != nil, nativeMode(for: info, size: size, refresh: refresh) != nil {
+                replaceMirrorWithNative(info, size: size, refresh: refresh)
+            } else {
+                enableHiDPI(info, ui: size, aspect: .panel)
+            }
             return
         }
         let list = HiDPIPresets.sizes(nativeWidth: info.nativeWidth, nativeHeight: info.nativeHeight, aspect: preset.ratio)
-        let curH = info.hiDPIActive ? info.current?.height : nil
-        let ui = curH.flatMap { h in list.min { abs($0.1 - h) < abs($1.1 - h) } }
-        enableHiDPI(info, ui: ui, aspect: preset, preferMirror: true)
+        let height = info.hiDPIActive ? info.current?.height ?? 0 : panelSize(info).1
+        enableHiDPI(info, ui: list.min { abs($0.1 - height) < abs($1.1 - height) }, aspect: preset)
     }
 
     func disableHiDPI(_ info: DisplayInfo) {
@@ -342,7 +386,7 @@ extension DisplayManager {
         guard CGDisplayIsInMirrorSet(info.id) == 0,
               let mode = closestMode(modes, size: (info.nativeWidth, info.nativeHeight), refresh: current.refresh),
               DisplaySystem.apply(mode, to: info.id) else {
-            message = "无法关闭原生 HiDPI。"
+            message = "无法关闭 HiDPI。"
             return false
         }
         return true
@@ -351,10 +395,10 @@ extension DisplayManager {
     @discardableResult
     func teardown(uuid: String, physical: CGDirectDisplayID) -> Bool {
         guard let virtual = virtuals[uuid] else { return true }
-        if CGDisplayIsOnline(physical) != 0, DisplaySystem.uuid(of: physical) == uuid,
+        if DisplaySystem.isOnline(physical), DisplaySystem.uuid(of: physical) == uuid,
            CGDisplayMirrorsDisplay(physical) == virtual.displayID {
             guard DisplaySystem.mirror(physical, to: kCGNullDirectDisplay) else {
-                message = "无法解除 Best Display 镜像。"
+                message = "无法移除虚拟显示器。"
                 return false
             }
         }

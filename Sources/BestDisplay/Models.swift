@@ -6,21 +6,56 @@ struct DisplayMode: Identifiable, Equatable {
         lhs.id == rhs.id && lhs.matches(rhs) && lhs.pixelWidth == rhs.pixelWidth && lhs.pixelHeight == rhs.pixelHeight
     }
 
-    let cg: CGDisplayMode
-    var id: Int32 { cg.ioDisplayModeID }
-    var width: Int { cg.width }
-    var height: Int { cg.height }
-    var pixelWidth: Int { cg.pixelWidth }
-    var pixelHeight: Int { cg.pixelHeight }
-    var refresh: Double { DisplayPolicy.rate(cg.refreshRate) }
-    var isHiDPI: Bool { cg.pixelWidth > cg.width }
+    /// Missing for sharp modes that macOS supports but leaves out of its public list.
+    let cg: CGDisplayMode?
+    let id: Int32
+    let width: Int
+    let height: Int
+    let pixelWidth: Int
+    let pixelHeight: Int
+    let refresh: Double
+    let ioFlags: UInt32
+    let usable: Bool
+    var isHidden: Bool { cg == nil }
+    var isHiDPI: Bool { pixelWidth > width }
+
+    init(cg: CGDisplayMode) {
+        self.cg = cg
+        id = cg.ioDisplayModeID
+        (width, height) = (cg.width, cg.height)
+        (pixelWidth, pixelHeight) = (cg.pixelWidth, cg.pixelHeight)
+        refresh = DisplayPolicy.rate(cg.refreshRate)
+        ioFlags = cg.ioFlags
+        usable = cg.isUsableForDesktopGUI()
+    }
+
+    static let descriptionLength = 212
+    /// Reads WindowServer's private mode record. Nil unless it is a sharp mode of the kind left out
+    /// of the public list, or if the record doesn't look as expected.
+    init?(hidden bytes: [UInt8], number: Int32) {
+        guard bytes.count == Self.descriptionLength else { return nil }
+        func word(_ offset: Int) -> UInt32 { bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) } }
+        let hiddenFlag: UInt32 = 0x0020_0000
+        guard word(0) == UInt32(bitPattern: number), word(4) & hiddenFlag != 0, Float(bitPattern: word(208)) == 2,
+              (360...16384).contains(word(8)), (360...16384).contains(word(12)),
+              word(200) == word(8) * 2, word(204) == word(12) * 2 else { return nil }
+        let hz = DisplayPolicy.rate(Double(word(188)) / 65536)
+        guard hz > 0, hz < 1000 else { return nil }
+        cg = nil
+        id = number
+        (width, height) = (Int(word(8)), Int(word(12)))
+        (pixelWidth, pixelHeight) = (Int(word(200)), Int(word(204)))
+        refresh = hz
+        ioFlags = word(192)
+        usable = true
+    }
+
     func isPanelMode(_ size: (Int, Int)?) -> Bool {
         usable && !isHiDPI && pixelWidth == size?.0 && pixelHeight == size?.1
     }
     func matches(_ other: DisplayMode) -> Bool {
         width == other.width && height == other.height && refresh == other.refresh && isHiDPI == other.isHiDPI
     }
-    var usable: Bool { cg.isUsableForDesktopGUI() }
     func isSharp(aspect: Double) -> Bool {
         isHiDPI && abs(Double(width) / Double(height) - aspect) < 0.02
     }
@@ -35,7 +70,7 @@ enum AspectPreset: String, CaseIterable, Codable {
     case panel, r16x9, r16x10, air13, air15, r3x2
     private var option: (label: String, ratio: Double?) {
         switch self {
-        case .panel: ("关闭（跟随面板）", nil)
+        case .panel: ("关闭", nil)
         case .r16x9: ("16:9", 16.0 / 9)
         case .air13: ("MacBook Air 13″", 2560.0 / 1664)
         case .air15: ("MacBook Air 15″", 2880.0 / 1864)
@@ -47,14 +82,14 @@ enum AspectPreset: String, CaseIterable, Codable {
     var ratio: Double? { option.ratio }
 }
 
-enum HiDPIMode: String, CaseIterable {
-    case off = "关闭 HiDPI", native = "原生 HiDPI", mirrored = "镜像 HiDPI"
-}
-
 struct DisplayInfo: Identifiable, Equatable {
     let id: CGDirectDisplayID
     var uuid: String
     var name: String
+    var identity: DisplayIdentity
+    /// How the monitor is plugged in ("HDMI", "USB-C"), when known.
+    var connection: String?
+    var title: String { connection.map { "\(identity.baseName) · \($0)" } ?? name }
     var isBuiltin: Bool
     var isMain: Bool
     /// Native panel resolution in pixels.
@@ -62,12 +97,12 @@ struct DisplayInfo: Identifiable, Equatable {
     var nativeHeight: Int
     /// The display that actually owns the framebuffer (our virtual display when HiDPI is on).
     var controlID: CGDirectDisplayID
+    /// The desktop shown on this panel and its place in the arrangement.
+    var desktopID: CGDirectDisplayID
+    var bounds: CGRect
     var usesVirtualHiDPI: Bool { controlID != id }
     var hiDPIActive: Bool { usesVirtualHiDPI || (!isBuiltin && current?.isHiDPI == true) }
-    var hiDPIMode: HiDPIMode {
-        if usesVirtualHiDPI { return .mirrored }
-        return hiDPIActive ? .native : .off
-    }
+    var remoteMode: Bool { usesVirtualHiDPI && aspect != .panel }
     var current: DisplayMode?
     /// Modes shown in the resolution slider, ascending by size.
     var sliderModes: [DisplayMode]
@@ -75,12 +110,31 @@ struct DisplayInfo: Identifiable, Equatable {
     /// Refresh rates available at the current size (Hz, ascending).
     var refreshRates: [Double]
     var aspect: AspectPreset
+    /// The link format in use, and those possible at the current mode.
+    var output: OutputMode?
+    var outputs: [OutputMode]
+    /// Degrees the picture is turned, and whether macOS can turn it.
+    var rotation = 0
+    var canRotate = false
+
+    /// Windows-style scaling: 1 means one point per panel pixel, 2 means text twice as large.
+    func scale(_ mode: DisplayMode) -> Double {
+        // Remote mode reshapes the width and keeps the height.
+        aspect == .panel ? Double(nativeWidth) / Double(max(mode.width, 1)) : Double(nativeHeight) / Double(max(mode.height, 1))
+    }
+
+    /// Scale and rate only, for the menu.
+    var shortSubtitle: String {
+        guard let c = current else { return "—" }
+        let scale = ScaleTicks.label(scale(c))
+        return c.refresh > 0 ? "\(scale) · \(DisplayPolicy.rateLabel(c.refresh))" : scale
+    }
 
     var subtitle: String {
         guard let c = current else { return "—" }
         var s = c.label
-        if usesVirtualHiDPI { s += " · 镜像 HiDPI" }
-        else if c.isHiDPI { s += isBuiltin ? " · HiDPI" : " · 原生 HiDPI" }
+        if c.isHiDPI { s += " · HiDPI" }
+        if remoteMode { s += " · 远控模式" }
         if c.refresh > 0 { s += " · \(DisplayPolicy.rateLabel(c.refresh))" }
         return s
     }

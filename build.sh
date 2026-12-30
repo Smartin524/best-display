@@ -12,10 +12,11 @@ trap 'rm -f "$ICON_INFO"' EXIT
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/BestDisplay"
-xcrun actool --compile "$APP/Contents/Resources" \
+# actool runs in a shared background process with its own working directory, so use full paths.
+xcrun actool --compile "$PWD/$APP/Contents/Resources" \
     --platform macosx --minimum-deployment-target 26.0 --app-icon AppIcon \
     --output-partial-info-plist "$ICON_INFO" --output-format human-readable-text \
-    --errors --warnings --notices Resources/AppIcon.icon
+    --errors --warnings --notices "$PWD/Resources/AppIcon.icon"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

@@ -41,7 +41,7 @@ enum SelfTest {
     static func startExternal() {
         let m = DisplayManager.shared
         func raw(_ id: CGDirectDisplayID, _ mode: DisplayMode) {
-            _ = DisplaySystem.commit { CGConfigureDisplayWithDisplayMode($0, id, mode.cg, nil) }
+            _ = DisplaySystem.apply(mode, to: id)
         }
         after(0.5) {
             // Works on any machine: switch the first display to another usable mode at the same rate, then back.

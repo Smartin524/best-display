@@ -1,4 +1,3 @@
-import ServiceManagement
 import SwiftUI
 
 struct MainWindow: View {
@@ -13,21 +12,34 @@ struct MainWindow: View {
                         HStack(spacing: 7) {
                             Image(systemName: d.isBuiltin ? "laptopcomputer" : "display")
                                 .font(.title3)
-                                .foregroundStyle(d.hiDPIActive ? Color.accentColor : Color.secondary)
+                                .foregroundStyle(d.hiDPIActive && d.uuid != selection ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                                 .frame(width: 22)
                             DisplaySummary(info: d)
                         }
                         .tag(d.uuid)
                     }
                 }
+                if !manager.visibleOffDisplays.isEmpty {
+                    Section("已关闭") {
+                        ForEach(manager.visibleOffDisplays) { OffDisplayRow(entry: $0) }
+                    }
+                }
                 Section("应用") {
+                    Label("排列", systemImage: "rectangle.3.group").tag("arrange")
                     Label("关于", systemImage: "info.circle").tag("about")
                 }
             }
             .navigationSplitViewColumnWidth(min: 192, ideal: 216)
         } detail: {
             Group {
-                if selection == "about" {
+                if selection == "arrange" {
+                    VStack(spacing: 10) {
+                        ArrangementView()
+                        DisplayNotice().font(.callout)
+                        Text("拖动屏幕调整位置，右键可设为主显示器。").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(20)
+                } else if selection == "about" {
                     AboutView()
                 } else if let d = manager.displays.first(where: { $0.uuid == selection }) ?? manager.displays.first {
                     // New identity per display so per-view state (slider index, "show all") never carries over.
@@ -53,73 +65,60 @@ struct DisplayDetail: View {
 
     var body: some View {
         ScrollView {
-            GlassEffectContainer(spacing: 10) {
-                VStack(spacing: 10) {
-                    hero
-                    DisplayNotice().font(.callout)
-                    hiDPICard
-                    refreshCard
-                    GlassCard(title: "亮度", symbol: "sun.max") {
-                        HStack(spacing: 8) {
-                            BrightnessSlider(info: info)
-                            Button("重置") { manager.setBrightness(1, for: info) }
-                                .buttonStyle(.glass)
-                                .fixedSize()
+            VStack(spacing: 18) {
+                header
+                TwinNotice(info: info)
+                DisplayNotice().font(.callout)
+                scaling
+                SettingsSection(title: manager.hardware[info.uuid] == nil ? "软件调暗" : "亮度") {
+                    HStack(spacing: 8) {
+                        BrightnessSlider(info: info)
+                        if manager.hardware[info.uuid] == nil {
+                            Button("重置") { manager.setBrightness(1, for: info) }.fixedSize()
                         }
                     }
-                    modesCard
-                    infoCard
                 }
-                .padding(14)
+                modes
+                details
             }
+            .padding(20)
         }
         .scrollContentBackground(.hidden)
     }
 
     // MARK: Sections
 
-    private var hero: some View {
-        HStack(spacing: 10) {
+    private var header: some View {
+        HStack(spacing: 12) {
             DisplayIcon(info: info, size: 48)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(info.name).font(.title2.weight(.semibold))
-                HStack(spacing: 6) {
-                    if info.hiDPIActive {
-                        GlassChip(text: info.hiDPIMode.rawValue, tint: .accentColor)
-                    }
-                    if let c = info.current {
-                        GlassChip(text: c.label)
-                        if c.refresh > 0 { GlassChip(text: "\(DisplayPolicy.rateLabel(c.refresh))") }
-                    }
-                }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(info.title).font(.title2.weight(.semibold))
+                Text(info.subtitle).foregroundStyle(.secondary).monospacedDigit()
             }
             Spacer()
             MainDisplayControl(info: info)
+            DisplayPowerToggle(info: info)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .glassEffect(.regular, in: .rect(cornerRadius: 20))
     }
 
-    private var hiDPICard: some View {
-        GlassCard(title: "HiDPI 清晰缩放", symbol: "sparkles") {
-            ScalingControls(info: info, detailed: true)
-            if info.hiDPIActive { Divider() }
-            LabeledContent("渲染尺寸") {
-                if let c = info.current { Text("\(c.pixelWidth) × \(c.pixelHeight)").monospacedDigit() }
+    private var scaling: some View {
+        SettingsSection(title: "显示") {
+            if !info.isBuiltin { SettingsRow(title: "HiDPI") { HiDPIToggle(info: info).labelsHidden() } }
+            if info.isBuiltin || info.hiDPIActive { ScaleSlider(info: info) }
+            if info.refreshRates.count > 1 { SettingsRow(title: "刷新率") { RatePicker(info: info) } }
+            if info.outputs.count > 1 || manager.outputLocks[info.uuid] != nil {
+                SettingsRow(title: "色深") { OutputPicker(info: info) }
             }
-            LabeledContent("面板") { Text("\(info.nativeWidth) × \(info.nativeHeight)").monospacedDigit() }
+            if manager.hardware[info.uuid] != nil, manager.knownInputs[info.uuid].map({ $0.options.count > 1 }) == true {
+                SettingsRow(title: "输入源") { InputPicker(info: info) }
+            }
+            if info.canRotate { SettingsRow(title: "旋转") { RotationPicker(info: info) } }
+            if !info.isBuiltin { SettingsRow(title: "远控模式") { AspectPicker(info: info) } }
         }
     }
 
-    private var refreshCard: some View {
-        GlassCard(title: "刷新率与远控", symbol: "speedometer") {
-            RateControls(info: info, detailed: true)
-        }
-    }
-
-    private var modesCard: some View {
-        GlassCard(title: "分辨率列表", symbol: "rectangle.grid.2x2") {
+    private var modes: some View {
+        SettingsSection(title: "分辨率列表") {
             Toggle("显示全部模式", isOn: $showAll)
             let list = showAll ? info.allModes : info.sliderModes
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 6)], spacing: 6) {
@@ -139,20 +138,24 @@ struct DisplayDetail: View {
         .frame(maxWidth: .infinity)
         let button = Button { manager.setMode(m, on: info) } label: { label }
             .disabled(manager.change != nil)
-        if selected { button.buttonStyle(.glassProminent) } else { button.buttonStyle(.glass) }
+        if selected { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
     }
 
-    private var infoCard: some View {
-        GlassCard(title: "信息", symbol: "info.circle") {
-            LabeledContent("显示器 ID") { Text("\(info.id)").monospacedDigit() }
-            LabeledContent("UUID") { Text(info.uuid).font(.caption.monospaced()).textSelection(.enabled) }
+    private var details: some View {
+        SettingsSection(title: "信息") {
+            if let c = info.current {
+                SettingsRow(title: "渲染尺寸") { Text(verbatim: "\(c.pixelWidth) × \(c.pixelHeight)").monospacedDigit() }
+            }
+            SettingsRow(title: "面板") { Text(verbatim: "\(info.nativeWidth) × \(info.nativeHeight)").monospacedDigit() }
+            SettingsRow(title: "显示器 ID") { Text("\(info.id)").monospacedDigit() }
+            SettingsRow(title: "UUID") { Text(info.uuid).font(.caption.monospaced()).textSelection(.enabled) }
         }
     }
 }
 
 struct AboutView: View {
     @EnvironmentObject var manager: DisplayManager
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var launchAtLogin = LoginItem.isOn
 
     var body: some View {
         ScrollView {
@@ -163,24 +166,22 @@ struct AboutView: View {
                 Text("Best Display").font(.title.weight(.bold))
                 Text("为任意显示器带来 HiDPI 清晰缩放").foregroundStyle(.secondary)
 
-                GlassCard {
+                VStack(alignment: .leading, spacing: 10) {
                     Toggle("对没有 Retina 模式的显示器自动开启 HiDPI", isOn: $manager.autoHiDPI)
                     Divider()
                     Toggle("开机自启", isOn: Binding(
                         get: { launchAtLogin },
                         set: { on in
                             do {
-                                if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                                try LoginItem.set(on)
                             } catch {
                                 manager.message = "开机自启设置失败：\(error.localizedDescription)"
                             }
-                            launchAtLogin = SMAppService.mainApp.status == .enabled
+                            launchAtLogin = LoginItem.isOn
                         }))
                 }
                 .frame(maxWidth: 480)
-
-                Text("支持实体屏原生 HiDPI 和虚拟屏镜像。")
-                    .font(.caption).foregroundStyle(.tertiary)
+                .padding(.top, 8)
             }
             .frame(maxWidth: .infinity)
             .padding(14)

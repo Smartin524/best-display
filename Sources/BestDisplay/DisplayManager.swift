@@ -6,6 +6,10 @@ final class DisplayManager: ObservableObject {
     static let shared: DisplayManager = {
         let manager = DisplayManager(defaults: .standard, online: DisplaySystem.onlineDisplays)
         manager.observeChanges()
+        if manager.autoAllowed {
+            manager.monitorLink = MonitorLink(DDCMonitorControl())
+            manager.findHardwareBrightness(manager.displays)
+        }
         return manager
     }()
     private let defaults: UserDefaults
@@ -13,7 +17,20 @@ final class DisplayManager: ObservableObject {
 
     @Published private(set) var displays: [DisplayInfo] = []
     private(set) var profiles: [String: HiDPIProfile] = [:]
+    /// Software dimming, for screens whose backlight we can't set.
     @Published private(set) var brightness: [String: Double] = [:]
+    /// Monitors that answer brightness commands, by UUID. The monitor remembers its own setting.
+    @Published var hardware: [String: HardwareBrightness] = [:]
+    /// Inputs of every monitor seen, kept because a monitor's own list can miss some.
+    @Published var knownInputs: [String: MonitorInputs] = [:] {
+        didSet {
+            guard knownInputs != oldValue, let data = try? JSONEncoder().encode(knownInputs) else { return }
+            defaults.set(data, forKey: inputsKey)
+        }
+    }
+    var monitorLink: MonitorLink?
+    var brightnessProbes: [String: [Date]] = [:]
+    var brightnessEdits: [String: Int] = [:]
     // WindowServer changes are serialized across all screens. A delayed callback
     // must still own this exact operation, even after reconnecting the same UUID.
     final class ScalingChange {
@@ -47,6 +64,24 @@ final class DisplayManager: ObservableObject {
 
     var virtuals: [String: CGVirtualDisplay] = [:]   // physical uuid -> virtual display
     var retiringVirtualIDs: Set<CGDirectDisplayID> = []
+    /// Displays the user switched off, saved so that a crash can't leave one dark.
+    @Published var offDisplays: [OffDisplay] = [] {
+        didSet {
+            guard offDisplays != oldValue, let data = try? JSONEncoder().encode(offDisplays) else { return }
+            defaults.set(data, forKey: offKey)
+        }
+    }
+    var offAttempts: [String: [Date]] = [:]
+    var releaseSince: [String: Date] = [:]
+    /// Colour depth the user pinned per display.
+    @Published var outputLocks: [String: OutputMode] = [:] {
+        didSet {
+            guard outputLocks != oldValue, let data = try? JSONEncoder().encode(outputLocks) else { return }
+            defaults.set(data, forKey: outputKey)
+        }
+    }
+    var outputAttempts: [String: [Date]] = [:]
+    var systemOutputs: [String: OutputMode] = [:]   // macOS's own choice, before a lock
     let catalog = DisplayCatalog()
     /// Gamma tables need (re)applying: after a reconfiguration macOS may reset them.
     private var gammaDirty = true
@@ -60,8 +95,11 @@ final class DisplayManager: ObservableObject {
     private var initialLayout: [String: CGRect]?
     var changedMain = false
 
+    /// The user arranged the screens here: don't put the launch arrangement back on quit.
+    func keepCurrentLayout() { initialLayout = currentFrames() }
+
     func canChange(_ id: CGDirectDisplayID, uuid: String) -> Bool {
-        CGDisplayIsOnline(id) != 0 && DisplaySystem.uuid(of: id) == uuid &&
+        DisplaySystem.isOnline(id) && DisplaySystem.uuid(of: id) == uuid &&
             DisplayPolicy.mayConfigure(inMirror: CGDisplayIsInMirrorSet(id) != 0,
                                        source: CGDisplayMirrorsDisplay(id), owned: virtuals[uuid]?.displayID)
     }
@@ -72,6 +110,9 @@ final class DisplayManager: ObservableObject {
 
     private let profilesKey = "BestDisplay.profiles"
     private let brightnessKey = "BestDisplay.brightness"
+    private let offKey = "BestDisplay.offDisplays"
+    private let outputKey = "BestDisplay.outputs"
+    private let inputsKey = "BestDisplay.inputs"
 
     init(defaults: UserDefaults, online: @escaping () -> [CGDirectDisplayID]?) {
         self.defaults = defaults
@@ -81,6 +122,13 @@ final class DisplayManager: ObservableObject {
         if let data = defaults.data(forKey: profilesKey),
            let p = try? JSONDecoder().decode([String: HiDPIProfile].self, from: data) { profiles = p }
         if let b = defaults.dictionary(forKey: brightnessKey) as? [String: Double] { brightness = b }
+        if let data = defaults.data(forKey: offKey),
+           let off = try? JSONDecoder().decode([OffDisplay].self, from: data) { offDisplays = off }
+        if let data = defaults.data(forKey: outputKey),
+           let locks = try? JSONDecoder().decode([String: OutputMode].self, from: data) { outputLocks = locks }
+        if let data = defaults.data(forKey: inputsKey),
+           let inputs = try? JSONDecoder().decode([String: MonitorInputs].self, from: data) { knownInputs = inputs }
+        recoverOffDisplays()
 
         refresh()
     }
@@ -154,7 +202,7 @@ final class DisplayManager: ObservableObject {
         retiringVirtualIDs.formIntersection(onlineIDs)
         let hidden = virtualIDs.union(retiringVirtualIDs)
         catalog.updateNames()
-        let panels = onlineIDs.filter { !hidden.contains($0) }.map { ($0, DisplaySystem.uuid(of: $0)) }
+        let panels = enforceOff(onlineIDs.filter { !hidden.contains($0) }.map { ($0, DisplaySystem.uuid(of: $0)) })
         dropVirtuals(notIn: Set(panels.map { $0.1 }))
 
         var result = panels.map { id, uuid in
@@ -176,6 +224,8 @@ final class DisplayManager: ObservableObject {
         if initialLayout == nil && !result.isEmpty { initialLayout = currentFrames() }
         autoCheck(result)
         trackLayout(result)
+        enforceOutputs(result)
+        findHardwareBrightness(result)
     }
 
     // MARK: - Default HiDPI
@@ -185,7 +235,7 @@ final class DisplayManager: ObservableObject {
         if let saved = profiles[d.uuid] { return saved.enabled }
         guard autoHiDPI, !d.hiDPIActive else { return false }
         // Panels that already offer large Retina modes of their own don't need it.
-        let hasOwnRetina = d.allModes.contains { $0.isHiDPI && $0.width * 10 >= d.nativeWidth * 6 }
+        let hasOwnRetina = d.allModes.contains { $0.isHiDPI && !$0.isHidden && $0.width * 10 >= d.nativeWidth * 6 }
         return !hasOwnRetina && d.nativeWidth > 0
     }
 
@@ -249,7 +299,7 @@ extension DisplayManager {
                 debug("reconcile \(d.name): mirror lost, re-mirroring")
                 startMirror(d, target: target, refresh: rate, layout: desktopLayout())
             } else if !d.usesVirtualHiDPI && (p.prefersMirror == true || (p.aspect ?? .panel) != .panel) {
-                enableHiDPI(d, preferMirror: true)
+                enableHiDPI(d)
             } else if let c = d.current, !c.matches(p) {
                 // A partial mode list during wake must never replace a saved profile.
                 guard let mode = d.allModes.first(where: { $0.matches(p) }) else { continue }
@@ -278,6 +328,7 @@ extension DisplayManager {
         changedModes.formUnion(virtuals.keys)
         for d in displays { teardown(uuid: d.uuid, physical: d.id) }
         virtuals.removeAll()
+        enableAllDisplays()
         for d in displays where changedModes.contains(d.uuid) && canChange(d.id, uuid: d.uuid) {
             guard let old = initialModes[d.uuid],
                   let mode = DisplaySystem.modes(of: d.id).first(where: { $0.matches(old) }) else { continue }
@@ -288,11 +339,15 @@ extension DisplayManager {
     }
 }
 
-// MARK: - Software brightness (gamma dimming)
+// MARK: - Brightness
 extension DisplayManager {
 
     /// `persist: false` while a slider is being dragged; call `saveBrightness()` when it's released.
     func setBrightness(_ value: Double, for info: DisplayInfo, persist: Bool = true) {
+        if hardware[info.uuid] != nil {
+            setHardware(value, for: info, finished: persist)
+            return
+        }
         brightness[info.uuid] = value
         if persist { saveBrightness() }
         if value < 0.999 {
@@ -300,6 +355,16 @@ extension DisplayManager {
         } else {
             // At full brightness there is nothing to apply, so the old dimmed gamma table would
             // stay in place: restore the system tables and re-dim the other displays.
+            CGDisplayRestoreColorSyncSettings()
+            displays.forEach(applyBrightness)
+        }
+    }
+
+    /// The real backlight takes over, so don't leave the picture dimmed as well.
+    func dropSoftwareDimming(_ uuid: String) {
+        guard let old = brightness.removeValue(forKey: uuid) else { return }
+        saveBrightness()
+        if old < 0.999 {
             CGDisplayRestoreColorSyncSettings()
             displays.forEach(applyBrightness)
         }

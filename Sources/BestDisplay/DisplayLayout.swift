@@ -38,7 +38,7 @@ struct SavedRect: Codable, Equatable {
 extension DisplayManager {
     func setMainDisplay(_ display: DisplayInfo) {
         guard change == nil else { return }
-        guard CGDisplayIsOnline(display.id) != 0, DisplaySystem.uuid(of: display.id) == display.uuid else {
+        guard DisplaySystem.isOnline(display.id), DisplaySystem.uuid(of: display.id) == display.uuid else {
             reload()
             message = "显示器已断开。"
             return
@@ -68,7 +68,7 @@ extension DisplayManager {
     typealias DesktopLayout = [CGDirectDisplayID: DesktopState]
 
     func desktopLayout() -> DesktopLayout {
-        Dictionary(uniqueKeysWithValues: displays.filter { CGDisplayIsOnline($0.id) != 0 }.map {
+        Dictionary(uniqueKeysWithValues: displays.filter { DisplaySystem.isOnline($0.id) }.map {
             let source = DisplaySystem.desktopDisplay(for: $0.id)
             let mode = DisplaySystem.current(source)
             return ($0.id, DesktopState(uuid: $0.uuid, source: source, bounds: CGDisplayBounds(source), mode: mode))

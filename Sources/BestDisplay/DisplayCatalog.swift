@@ -8,7 +8,19 @@ final class DisplayCatalog {
     private(set) var rateCache: [String: [Double]] = [:]
     private var modeCache: [CGDirectDisplayID: [DisplayMode]] = [:]
 
-    func invalidate() { modeCache.removeAll() }
+    private var rotatable: [CGDirectDisplayID: Bool] = [:]
+    private var connections: [DisplaySystem.MonitorPort: DisplaySystem.Connection]?
+
+    func invalidate() {
+        modeCache.removeAll()
+        connections = nil
+    }
+
+    private func connection(of id: CGDirectDisplayID) -> DisplaySystem.Connection? {
+        let all = connections ?? DisplaySystem.connections()
+        connections = all
+        return all[.init(model: CGDisplayModelNumber(id), serial: CGDisplaySerialNumber(id))]
+    }
 
     private func cachedModes(of id: CGDirectDisplayID) -> [DisplayMode] {
         if let m = modeCache[id] { return m }
@@ -45,18 +57,33 @@ final class DisplayCatalog {
         let builtin = CGDisplayIsBuiltin(id) != 0
         let usable = controlModes.filter(\.usable)
         let rates = usable.filter { $0.width == current?.width && $0.height == current?.height && $0.isHiDPI == current?.isHiDPI }
+        let port = builtin ? nil : connection(of: id)
+        let output = builtin ? (current: nil, all: []) : DisplaySystem.outputs(of: id)
+        // A mirrored panel has no NSScreen, so fall back to the name in its EDID.
+        let name = builtin ? "内建显示器" : nameCache[id] ?? port?.product ?? "显示器 \(id)"
+        let identity = DisplayIdentity(vendor: CGDisplayVendorNumber(id), model: CGDisplayModelNumber(id),
+                                       serial: CGDisplaySerialNumber(id), name: name)
         return DisplayInfo(
             id: id, uuid: uuid,
-            name: nameCache[id] ?? (builtin ? "内置显示器" : "显示器 \(id)"),
+            name: name, identity: identity,
+            connection: port?.type,
             isBuiltin: builtin,
             isMain: DisplaySystem.desktopDisplay(for: id) == CGMainDisplayID(),
             nativeWidth: native.0, nativeHeight: native.1,
-            controlID: controlID, current: current,
+            controlID: controlID, desktopID: DisplaySystem.desktopDisplay(for: id),
+            bounds: CGDisplayBounds(DisplaySystem.desktopDisplay(for: id)), current: current,
             sliderModes: Self.sliderModes(usable, current: current,
                                           aspect: preset.ratio ?? Double(native.0) / Double(native.1),
                                           minWidth: builtin && !active ? Int(Double(native.0) * 0.4) : 0),
             allModes: usable.sorted { ($0.width, $0.height, $0.refresh) < ($1.width, $1.height, $1.refresh) },
-            refreshRates: Set(rates.map(\.refresh)).sorted(), aspect: preset)
+            refreshRates: Set(rates.map(\.refresh)).sorted(), aspect: preset,
+            output: output.current, outputs: output.all,
+            rotation: DisplayRotation.angle(of: id), canRotate: !builtin && canRotate(id))
+    }
+
+    private func canRotate(_ id: CGDirectDisplayID) -> Bool {
+        if rotatable[id] != true { rotatable[id] = DisplayRotation.available(id) }
+        return rotatable[id] == true
     }
 
     /// Only HiDPI (sharp) modes at the panel's aspect ratio; 1x modes are hidden unless asked for.
@@ -75,6 +102,6 @@ final class DisplayCatalog {
         let kDisplayModeNativeFlag: UInt32 = 0x0200_0000
         let flat = modes.filter { !$0.isHiDPI }
         let byArea: (DisplayMode, DisplayMode) -> Bool = { $0.pixelWidth * $0.pixelHeight < $1.pixelWidth * $1.pixelHeight }
-        return flat.filter { $0.cg.ioFlags & kDisplayModeNativeFlag != 0 }.max(by: byArea) ?? flat.max(by: byArea)
+        return flat.filter { $0.ioFlags & kDisplayModeNativeFlag != 0 }.max(by: byArea) ?? flat.max(by: byArea)
     }
 }

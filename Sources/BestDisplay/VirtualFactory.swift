@@ -3,6 +3,7 @@ import CoreGraphics
 import CVirtualDisplay
 
 enum VirtualFactory {
+    static let vendor: UInt32 = 0x4244
     /// Creates a virtual HiDPI display that offers every given "looks like" size.
     static func make(name: String, uiSizes: [(Int, Int)], refreshRates: [Double], serial: UInt32) -> CGVirtualDisplay? {
         guard let maxW = uiSizes.map({ $0.0 }).max(), let maxH = uiSizes.map({ $0.1 }).max() else { return nil }
@@ -13,7 +14,7 @@ enum VirtualFactory {
         d.maxPixelsHigh = UInt32(maxH * 2)
         // ~220 ppi physical size so macOS treats it as a Retina panel.
         d.sizeInMillimeters = CGSize(width: Double(maxW) * 25.4 / 110.0, height: Double(maxH) * 25.4 / 110.0)
-        d.vendorID = 0x4244
+        d.vendorID = vendor
         d.productID = 0x0001
         d.serialNum = serial
         guard let v = CGVirtualDisplay(descriptor: d) else { return nil }

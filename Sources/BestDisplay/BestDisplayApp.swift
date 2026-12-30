@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--selftest-refresh") { SelfTest.startRefresh(); return }
         if CommandLine.arguments.contains("--selftest") { SelfTest.start(); return }
         DisplayManager.shared.restoreProfiles()
+        LoginItem.turnOnByDefault()
     }
     func applicationWillTerminate(_ notification: Notification) {
         DisplayManager.shared.shutdown()
