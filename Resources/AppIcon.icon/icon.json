@@ -7,9 +7,7 @@
     },
     {
       "appearance": "dark",
-      "value": {
-        "automatic-gradient": "srgb:0.14900,0.37600,0.93500,1.00000"
-      }
+      "value": "system-dark"
     }
   ],
   "groups": [
